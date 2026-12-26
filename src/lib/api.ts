@@ -13,6 +13,9 @@ import type {
 // Auth token is held strictly in JS memory (never written to localStorage/sessionStorage).
 let memoryAuthToken: string | null = null;
 
+// Backend API URL
+const API_BASE_URL = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '');
+
 export function setAuthToken(token: string | null): void {
   memoryAuthToken = token;
 }
@@ -45,7 +48,7 @@ export async function registerUser(params: {
   email: string;
   password: string;
 }): Promise<{ user: AuthUser; token: string }> {
-  const res = await fetch('/api/auth/register', {
+  const res = await fetch(`${API_BASE_URL}/api/auth/register`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(params),
@@ -59,7 +62,7 @@ export async function loginUser(params: {
   email: string;
   password: string;
 }): Promise<{ user: AuthUser; token: string }> {
-  const res = await fetch('/api/auth/login', {
+  const res = await fetch(`${API_BASE_URL}/api/auth/login`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(params),
@@ -72,7 +75,7 @@ export async function loginUser(params: {
 export async function logoutUser(): Promise<void> {
   if (!memoryAuthToken) return;
   try {
-    await fetch('/api/auth/logout', {
+    await fetch(`${API_BASE_URL}/api/auth/logout`, {
       method: 'POST',
       headers: authHeaders(),
     });
@@ -89,7 +92,7 @@ export async function generateComicProject(params: {
   pagesPerChapter: number;
   authorName: string;
 }): Promise<ComicProject> {
-  const res = await fetch('/api/comic/generate', {
+  const res = await fetch(`${API_BASE_URL}/api/comic/generate`, {
     method: 'POST',
     headers: authHeaders(),
     body: JSON.stringify(params),
@@ -105,7 +108,7 @@ export async function regeneratePanelArt(params: {
   genre: Genre;
   userPrompt: string;
 }): Promise<{ artPrompt: string; sfx: string; sfxColor: string; sceneSpec: PanelSceneSpec }> {
-  const res = await fetch('/api/comic/regenerate-panel-art', {
+  const res = await fetch(`${API_BASE_URL}/api/comic/regenerate-panel-art`, {
     method: 'POST',
     headers: authHeaders(),
     body: JSON.stringify(params),
@@ -121,7 +124,7 @@ export async function regenerateCoverDesign(params: {
   characters: Character[];
   customPrompt: string;
 }): Promise<{ tagline: string; accentColor: string; artPrompt: string; sceneSpec: PanelSceneSpec }> {
-  const res = await fetch('/api/comic/regenerate-cover', {
+  const res = await fetch(`${API_BASE_URL}/api/comic/regenerate-cover`, {
     method: 'POST',
     headers: authHeaders(),
     body: JSON.stringify(params),
@@ -136,7 +139,7 @@ export async function generateNewCharacter(params: {
   existingCharacters: Character[];
   concept: string;
 }): Promise<Character> {
-  const res = await fetch('/api/comic/generate-character', {
+  const res = await fetch(`${API_BASE_URL}/api/comic/generate-character`, {
     method: 'POST',
     headers: authHeaders(),
     body: JSON.stringify(params),
@@ -151,7 +154,7 @@ export async function rewritePanelDialogue(params: {
   genre: Genre;
   instruction: string;
 }): Promise<{ narration: string; sfx: string; bubbles: ComicPanel['bubbles'] }> {
-  const res = await fetch('/api/comic/rewrite-dialogue', {
+  const res = await fetch(`${API_BASE_URL}/api/comic/rewrite-dialogue`, {
     method: 'POST',
     headers: authHeaders(),
     body: JSON.stringify(params),
@@ -163,7 +166,7 @@ export async function generateVoiceStoryDraft(params: {
   transcript: string;
   genre: Genre;
 }): Promise<VoiceStoryDraft> {
-  const res = await fetch('/api/comic/voice-story', {
+  const res = await fetch(`${API_BASE_URL}/api/comic/voice-story`, {
     method: 'POST',
     headers: authHeaders(),
     body: JSON.stringify(params),
@@ -187,7 +190,7 @@ export async function sendScriptChatMessage(params: {
   sfx: string;
   bubbles: ComicPanel['bubbles'];
 }> {
-  const res = await fetch('/api/comic/script-chat', {
+  const res = await fetch(`${API_BASE_URL}/api/comic/script-chat`, {
     method: 'POST',
     headers: authHeaders(),
     body: JSON.stringify(params),

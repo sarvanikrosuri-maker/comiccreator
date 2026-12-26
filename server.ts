@@ -325,9 +325,32 @@ function mapSceneSpec(rawSpec: any, nameToId: Map<string, string>) {
 }
 
 const app = express();
+
 app.use(express.json({ limit: '5mb' }));
-app.use((_req: Request, res: Response, next) => {
+
+// Allow requests from the deployed Vercel frontend
+app.use((req: Request, res: Response, next) => {
+  const allowedOrigins = [
+    'https://comiccreator-psi.vercel.app',
+    'http://localhost:5173'
+  ];
+
+  const origin = req.headers.origin;
+
+  if (origin && allowedOrigins.includes(origin)) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+  }
+
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+  res.setHeader('Vary', 'Origin');
   res.setHeader('Permissions-Policy', 'microphone=(self)');
+
+  if (req.method === 'OPTIONS') {
+    res.sendStatus(204);
+    return;
+  }
+
   next();
 });
 
