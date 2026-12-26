@@ -1,0 +1,10 @@
+{
+  "name": "Remix Inkframe",
+  "description": "Generative AI comic book creation studio for turning story ideas into illustrated, customizable comic books with consistent characters and PDF export.",
+  "requestFramePermissions": [
+    "microphone"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
