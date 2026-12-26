@@ -30,6 +30,107 @@ const ai = new GoogleGenAI({
 });
 
 const TEXT_MODEL = 'gemini-helium';
+async function generateAIText(request: {
+  input: string;
+  system_instruction?: string;
+  response_format?: any;
+}): Promise<string> {
+
+  // First attempt: Gemini
+  try {
+    console.log('[AI] Trying Gemini...');
+
+    const interaction = await ai.interactions.create({
+      model: TEXT_MODEL,
+      input: request.input,
+      system_instruction: request.system_instruction,
+      store: false,
+      response_format: request.response_format,
+    });
+
+    const output = interaction.output_text?.trim();
+
+    if (!output) {
+      throw new Error('Gemini returned an empty response.');
+    }
+
+    // Confirm that the response is valid JSON.
+    JSON.parse(output);
+
+    console.log('[AI] Gemini generation successful.');
+
+    return output;
+
+  } catch (geminiError) {
+
+    console.warn(
+      '[AI] Gemini failed. Switching to Groq:',
+      geminiError instanceof Error ? geminiError.message : geminiError
+    );
+
+    // Second attempt: Groq
+    if (!process.env.GROQ_API_KEY) {
+      throw new Error('Gemini failed and GROQ_API_KEY is not configured.');
+    }
+
+    const schema = request.response_format?.schema;
+
+    const groqResponse = await fetch(
+      'https://api.groq.com/openai/v1/chat/completions',
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${process.env.GROQ_API_KEY}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          model: 'openai/gpt-oss-120b',
+          messages: [
+            {
+              role: 'system',
+              content: `${request.system_instruction || 'You are a creative comic book assistant.'}
+
+Return ONLY valid JSON matching this schema:
+${JSON.stringify(schema || {})}`,
+            },
+            {
+              role: 'user',
+              content: request.input,
+            },
+          ],
+          response_format: {
+            type: 'json_object',
+          },
+          temperature: 0.7,
+          max_completion_tokens: 16000,
+        }),
+      }
+    );
+
+    const groqData: any = await groqResponse.json();
+
+    if (!groqResponse.ok) {
+      throw new Error(
+        `Groq API error (${groqResponse.status}): ${
+          groqData.error?.message || 'Unknown error'
+        }`
+      );
+    }
+
+    const output = groqData.choices?.[0]?.message?.content?.trim();
+
+    if (!output) {
+      throw new Error('Groq returned an empty response.');
+    }
+
+    // Ensure Groq returned valid JSON.
+    JSON.parse(output);
+
+    console.log('[AI] Groq fallback generation successful.');
+
+    return output;
+  }
+}
 
 const ENVIRONMENTS = [
   'city-rooftop',
@@ -459,20 +560,17 @@ Rules:
 7. Match art direction for ${artStyle}: ${styleGuidance}
 8. Use ONLY the exact character names from your characters array inside sceneSpec.characters[].characterName and bubbles[].speakerName.`;
 
-    const interaction = await ai.interactions.create({
-      model: TEXT_MODEL,
-      input: `Story idea: "${prompt}"\nGenre: ${genre}\nArt Style: ${artStyle}\nChapters: ${chapterCount}\nPages per chapter: ${pagesPerChapter}\n\nGenerate the complete comic book project JSON.`,
-      system_instruction: systemInstruction,
-      store: false,
-      response_format: {
-        type: 'text',
-        mime_type: 'application/json',
-        schema: COMIC_GENERATION_SCHEMA,
-      },
-    });
+    const rawText = await generateAIText({
+  input: `Story idea: "${prompt}"\nGenre: ${genre}\nArt Style: ${artStyle}\nChapters: ${chapterCount}\nPages per chapter: ${pagesPerChapter}\n\nGenerate the complete comic book project JSON.`,
+  system_instruction: systemInstruction,
+  response_format: {
+    type: 'text',
+    mime_type: 'application/json',
+    schema: COMIC_GENERATION_SCHEMA,
+  },
+});
 
-    const rawText = interaction.output_text?.trim();
-    if (!rawText) {
+if (!rawText) {
       throw new Error('The AI returned an empty comic draft. Please try again.');
     }
 
@@ -617,9 +715,8 @@ app.post('/api/comic/regenerate-panel-art', async (req: Request, res: Response) 
     }
 
     const charList = characters.map((c: any) => `${c.name} (${c.role})`).join(', ');
-    const interaction = await ai.interactions.create({
-      model: TEXT_MODEL,
-      input: `Redesign the visual composition for this comic panel.
+    const rawText = await generateAIText({
+  input: `Redesign the visual composition for this comic panel.
 Genre: ${genre || 'Adventure'}
 Art Style: ${artStyle || 'graphic-novel'}
 Available characters (use exact names): ${charList}
@@ -628,26 +725,25 @@ Panel action: ${panel.description}
 Director note / art prompt: ${userPrompt || panel.artPrompt}
 
 Choose a fresh, dramatic camera angle, lighting mood, color palette, environment, weather, prop, and character poses/expressions.`,
-      system_instruction:
-        'You are a master comic storyboard artist and colorist. Return a rich, dramatic JSON sceneSpec plus a refined concise artPrompt and optional punchy SFX word.',
-      store: false,
-      response_format: {
-        type: 'text',
-        mime_type: 'application/json',
-        schema: {
-          type: 'object',
-          properties: {
-            artPrompt: { type: 'string' },
-            sfx: { type: 'string' },
-            sfxColor: { type: 'string' },
-            sceneSpec: SCENE_SPEC_SCHEMA,
-          },
-          required: ['artPrompt', 'sfx', 'sfxColor', 'sceneSpec'],
-        },
+  system_instruction:
+    'You are a master comic storyboard artist and colorist. Return a rich, dramatic JSON sceneSpec plus a refined concise artPrompt and optional punchy SFX word.',
+  response_format: {
+    type: 'text',
+    mime_type: 'application/json',
+    schema: {
+      type: 'object',
+      properties: {
+        artPrompt: { type: 'string' },
+        sfx: { type: 'string' },
+        sfxColor: { type: 'string' },
+        sceneSpec: SCENE_SPEC_SCHEMA,
       },
-    });
+      required: ['artPrompt', 'sfx', 'sfxColor', 'sceneSpec'],
+    },
+  },
+});
 
-    const data = JSON.parse(interaction.output_text?.trim() || '{}');
+    const data = JSON.parse(rawText || '{}');
     const nameToId = new Map<string, string>();
     characters.forEach((c: any) => nameToId.set(String(c.name).trim().toLowerCase(), c.id));
 
@@ -668,8 +764,7 @@ app.post('/api/comic/regenerate-cover', async (req: Request, res: Response) => {
     const { projectTitle, logline, genre, artStyle, characters, customPrompt } = req.body ?? {};
     const charList = Array.isArray(characters) ? characters.map((c: any) => `${c.name} (${c.role})`).join(', ') : '';
 
-    const interaction = await ai.interactions.create({
-      model: TEXT_MODEL,
+    const rawText = await generateAIText({
       input: `Redesign the comic book cover for "${projectTitle || 'Untitled Comic'}".
 Genre: ${genre || 'Adventure'}
 Art Style: ${artStyle || 'graphic-novel'}
@@ -678,7 +773,6 @@ Characters (use exact names): ${charList}
 Art direction note: ${customPrompt || 'Iconic heroic composition with striking color contrast.'}`,
       system_instruction:
         'You are a graphic novel cover designer. Return an evocative cover tagline, accent hex color, refined artPrompt, and dramatic sceneSpec.',
-      store: false,
       response_format: {
         type: 'text',
         mime_type: 'application/json',
@@ -695,7 +789,7 @@ Art direction note: ${customPrompt || 'Iconic heroic composition with striking c
       },
     });
 
-    const data = JSON.parse(interaction.output_text?.trim() || '{}');
+    const data = JSON.parse(rawText || '{}');
     const nameToId = new Map<string, string>();
     if (Array.isArray(characters)) {
       characters.forEach((c: any) => nameToId.set(String(c.name).trim().toLowerCase(), c.id));
@@ -720,14 +814,12 @@ app.post('/api/comic/generate-character', async (req: Request, res: Response) =>
       ? existingCharacters.map((c: any) => c.name).join(', ')
       : 'None';
 
-    const interaction = await ai.interactions.create({
-      model: TEXT_MODEL,
+    const rawText = await generateAIText({
       input: `Create ONE new memorable comic book character for "${projectTitle || 'Comic Project'}" (${genre || 'Adventure'}, ${artStyle || 'graphic-novel'} style).
 Existing cast: ${existingNames}
 Character idea: ${concept || 'A surprising ally or rival with a distinct visual silhouette.'}`,
       system_instruction:
         'You are a character designer for comics. Return a complete character profile with distinct visual colors that stand out from the existing cast.',
-      store: false,
       response_format: {
         type: 'text',
         mime_type: 'application/json',
@@ -745,7 +837,7 @@ Character idea: ${concept || 'A surprising ally or rival with a distinct visual 
       },
     });
 
-    const c = JSON.parse(interaction.output_text?.trim() || '{}');
+    const c = JSON.parse(rawText || '{}');
     const character = {
       id: safeId('char'),
       name: String(c.name || 'New Character').slice(0, 40),
@@ -781,15 +873,13 @@ app.post('/api/comic/rewrite-dialogue', async (req: Request, res: Response) => {
       ? characters.map((c: any) => `${c.name} (${c.personality})`).join('; ')
       : '';
 
-    const interaction = await ai.interactions.create({
-      model: TEXT_MODEL,
+    const rawText = await generateAIText({
       input: `Rewrite the narration caption and dialogue bubbles for this ${genre || 'Adventure'} comic panel.
 Characters: ${charList}
 Panel action: ${panel?.description || ''}
 Current narration: ${panel?.narration || ''}
 Direction: ${instruction || 'Make the dialogue sharper, punchier, and more expressive.'}`,
       system_instruction: 'Return crisp, vivid comic-book dialogue (max 16 words per bubble) and evocative narration.',
-      store: false,
       response_format: {
         type: 'text',
         mime_type: 'application/json',
@@ -822,7 +912,7 @@ Direction: ${instruction || 'Make the dialogue sharper, punchier, and more expre
       },
     });
 
-    const data = JSON.parse(interaction.output_text?.trim() || '{}');
+    const data = JSON.parse(rawText || '{}');
     const nameToId = new Map<string, string>();
     if (Array.isArray(characters)) {
       characters.forEach((c: any) => nameToId.set(String(c.name).trim().toLowerCase(), c.id));
@@ -863,8 +953,7 @@ app.post('/api/comic/voice-story', async (req: Request, res: Response) => {
       return;
     }
 
-    const interaction = await ai.interactions.create({
-      model: TEXT_MODEL,
+    const rawText = await generateAIText({
       input: `Spoken story idea: "${transcript.slice(0, 2000)}"
 Preferred genre: ${genre}
 
@@ -875,7 +964,6 @@ Turn this spoken idea into a concise comic-book storyline plan with:
 4. A smooth voice narration script (3-5 short sentences) designed to be read aloud.`,
       system_instruction:
         'You are a creative comic story coach helping a creator develop spoken story ideas into vivid comic scenes and expressive read-aloud narration.',
-      store: false,
       response_format: {
         type: 'text',
         mime_type: 'application/json',
@@ -916,7 +1004,7 @@ Turn this spoken idea into a concise comic-book storyline plan with:
       },
     });
 
-    const data = JSON.parse(interaction.output_text?.trim() || '{}');
+    const data = JSON.parse(rawText || '{}');
     res.json({
       draft: {
         title: String(data.title || 'Untitled Story').slice(0, 80),
@@ -969,8 +1057,7 @@ app.post('/api/comic/script-chat', async (req: Request, res: Response) => {
       .map((m: any) => `${m?.role === 'assistant' ? 'Assistant' : 'Creator'}: ${String(m?.text ?? '').slice(0, 400)}`)
       .join('\n');
 
-    const interaction = await ai.interactions.create({
-      model: TEXT_MODEL,
+    const rawText = await generateAIText({
       input: `Comic: "${projectTitle}" (${genre})
 Scene / Page: ${pageTitle}
 Selected Panel: ${String(panel?.title ?? 'Panel')} — ${String(panel?.description ?? '')}
@@ -983,7 +1070,6 @@ ${historyText ? `Recent conversation:\n${historyText}\n\n` : ''}Creator instruct
 Develop, improve, or rewrite the scene script and panel dialogue according to the creator's instruction.`,
       system_instruction:
         'You are a collaborative comic book script editor and dialogue writer. Respond concisely in "reply" explaining your creative choices, provide a clean formatted scene-wise script in "scriptText", and return ready-to-apply "narration", optional short uppercase "sfx", and up to 3 punchy comic speech "bubbles" (under 18 words each) using the cast names.',
-      store: false,
       response_format: {
         type: 'text',
         mime_type: 'application/json',
@@ -1018,7 +1104,7 @@ Develop, improve, or rewrite the scene script and panel dialogue according to th
       },
     });
 
-    const data = JSON.parse(interaction.output_text?.trim() || '{}');
+    const data = JSON.parse(rawText || '{}');
     const nameToId = new Map<string, string>();
     characters.forEach((c: any) => {
       if (c?.name && c?.id) nameToId.set(String(c.name).trim().toLowerCase(), String(c.id));
