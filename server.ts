@@ -35,7 +35,6 @@ async function generateAIText(request: {
   system_instruction?: string;
   response_format?: any;
 }): Promise<string> {
-
   // First attempt: Gemini
   try {
     console.log('[AI] Trying Gemini...');
@@ -49,31 +48,34 @@ async function generateAIText(request: {
     });
 
     const output = interaction.output_text?.trim();
+    if (!output) throw new Error('Gemini returned an empty response.');
 
-    if (!output) {
-      throw new Error('Gemini returned an empty response.');
-    }
-
-    // Confirm that the response is valid JSON.
     JSON.parse(output);
-
     console.log('[AI] Gemini generation successful.');
-
     return output;
-
   } catch (geminiError) {
-
     console.warn(
       '[AI] Gemini failed. Switching to Groq:',
       geminiError instanceof Error ? geminiError.message : geminiError
     );
 
-    // Second attempt: Groq
     if (!process.env.GROQ_API_KEY) {
       throw new Error('Gemini failed and GROQ_API_KEY is not configured.');
     }
 
     const schema = request.response_format?.schema;
+    const systemPrompt = `${request.system_instruction || 'You are a creative comic book assistant.'}
+
+IMPORTANT OUTPUT RULES:
+- Return exactly one complete JSON object.
+- Do not use Markdown fences.
+- Do not add explanations, comments, or text before or after the JSON.
+- Use double quotes for every JSON key and string value.
+- Escape special characters inside strings correctly.
+- Match the requested structure and field names.
+
+Expected JSON structure:
+${JSON.stringify(schema || {})}`;
 
     const groqResponse = await fetch(
       'https://api.groq.com/openai/v1/chat/completions',
@@ -86,48 +88,55 @@ async function generateAIText(request: {
         body: JSON.stringify({
           model: 'openai/gpt-oss-120b',
           messages: [
-            {
-              role: 'system',
-              content: `${request.system_instruction || 'You are a creative comic book assistant.'}
-
-Return ONLY valid JSON matching this schema:
-${JSON.stringify(schema || {})}`,
-            },
-            {
-              role: 'user',
-              content: request.input,
-            },
+            { role: 'system', content: systemPrompt },
+            { role: 'user', content: request.input },
           ],
-          response_format: {
-            type: 'json_object',
-          },
-          temperature: 0.7,
+          // Avoid Groq JSON constrained mode; it is returning HTTP 400 for
+          // some of the app's long/complex comic-generation schemas.
+          // The response is validated with JSON.parse below instead.
+          temperature: 0.2,
           max_completion_tokens: 16000,
         }),
       }
     );
 
     const groqData: any = await groqResponse.json();
-
     if (!groqResponse.ok) {
-      throw new Error(
-        `Groq API error (${groqResponse.status}): ${
-          groqData.error?.message || 'Unknown error'
-        }`
-      );
+      const errorMessage = groqData.error?.message || 'Unknown error';
+      console.error('[AI] Groq API request failed:', {
+        status: groqResponse.status,
+        message: errorMessage,
+        failed_generation: groqData.error?.failed_generation,
+      });
+      throw new Error(`Groq API error (${groqResponse.status}): ${errorMessage}`);
     }
 
-    const output = groqData.choices?.[0]?.message?.content?.trim();
+    const rawOutput = groqData.choices?.[0]?.message?.content?.trim();
+    if (!rawOutput) throw new Error('Groq returned an empty response.');
 
-    if (!output) {
-      throw new Error('Groq returned an empty response.');
+    // Accept plain JSON and JSON wrapped in accidental Markdown fences.
+    let output = rawOutput
+      .replace(/^```(?:json)?\s*/i, '')
+      .replace(/\s*```$/, '')
+      .trim();
+
+    // If the model adds a short preamble, isolate the outer JSON object.
+    if (!output.startsWith('{')) {
+      const firstBrace = output.indexOf('{');
+      const lastBrace = output.lastIndexOf('}');
+      if (firstBrace >= 0 && lastBrace > firstBrace) {
+        output = output.slice(firstBrace, lastBrace + 1);
+      }
     }
 
-    // Ensure Groq returned valid JSON.
-    JSON.parse(output);
+    try {
+      JSON.parse(output);
+    } catch {
+      console.error('[AI] Groq returned invalid JSON. Output preview:', rawOutput.slice(0, 1200));
+      throw new Error('Groq returned text that was not valid JSON. Please try generating again.');
+    }
 
     console.log('[AI] Groq fallback generation successful.');
-
     return output;
   }
 }
