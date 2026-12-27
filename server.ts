@@ -4,6 +4,7 @@ import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI } from '@google/genai';
+import * as promClient from 'prom-client';
 import {
   authRateLimit,
   createUser,
@@ -38,6 +39,7 @@ async function generateAIText(request: {
   // First attempt: Gemini
   try {
     console.log('[AI] Trying Gemini...');
+const geminiStartTime = process.hrtime();
 
     const interaction = await ai.interactions.create({
       model: TEXT_MODEL,
@@ -47,13 +49,21 @@ async function generateAIText(request: {
       response_format: request.response_format,
     });
 
+    aiRequestDuration.observe(
+  { provider: 'gemini' },
+  process.hrtime(geminiStartTime)[0] +
+    process.hrtime(geminiStartTime)[1] / 1e9
+);
+
     const output = interaction.output_text?.trim();
     if (!output) throw new Error('Gemini returned an empty response.');
 
     JSON.parse(output);
+    aiRequestsTotal.inc({ provider: 'gemini', status: 'success' });
     console.log('[AI] Gemini generation successful.');
     return output;
   } catch (geminiError) {
+    aiRequestsTotal.inc({ provider: 'gemini', status: 'error' });
     console.warn(
       '[AI] Gemini failed. Switching to Groq:',
       geminiError instanceof Error ? geminiError.message : geminiError
@@ -77,6 +87,7 @@ IMPORTANT OUTPUT RULES:
 Expected JSON structure:
 ${JSON.stringify(schema || {})}`;
 
+    const groqStartTime = process.hrtime();
     const groqResponse = await fetch(
       'https://api.groq.com/openai/v1/chat/completions',
       {
@@ -102,6 +113,13 @@ ${JSON.stringify(schema || {})}`;
 
     const groqData: any = await groqResponse.json();
     if (!groqResponse.ok) {
+      aiRequestDuration.observe(
+  { provider: 'groq' },
+  process.hrtime(groqStartTime)[0] +
+    process.hrtime(groqStartTime)[1] / 1e9
+);
+
+aiRequestsTotal.inc({ provider: 'groq', status: 'error' });
       const errorMessage = groqData.error?.message || 'Unknown error';
       console.error('[AI] Groq API request failed:', {
         status: groqResponse.status,
@@ -110,7 +128,11 @@ ${JSON.stringify(schema || {})}`;
       });
       throw new Error(`Groq API error (${groqResponse.status}): ${errorMessage}`);
     }
-
+    aiRequestDuration.observe(
+  { provider: 'groq' },
+  process.hrtime(groqStartTime)[0] +
+    process.hrtime(groqStartTime)[1] / 1e9
+);
     const rawOutput = groqData.choices?.[0]?.message?.content?.trim();
     if (!rawOutput) throw new Error('Groq returned an empty response.');
 
@@ -130,12 +152,79 @@ ${JSON.stringify(schema || {})}`;
     }
 
     try {
-      JSON.parse(output);
-    } catch {
-      console.error('[AI] Groq returned invalid JSON. Output preview:', rawOutput.slice(0, 1200));
-      throw new Error('Groq returned text that was not valid JSON. Please try generating again.');
+  JSON.parse(output);
+} catch (parseError) {
+  console.warn('[AI] Groq returned malformed JSON. Attempting automatic repair...');
+  console.log('[AI] Waiting 40 seconds for Groq rate limits to recover...');
+await new Promise(resolve => setTimeout(resolve, 40000));
+  const repairResponse = await fetch(
+    'https://api.groq.com/openai/v1/chat/completions',
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${process.env.GROQ_API_KEY}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        model: 'openai/gpt-oss-120b',
+        messages: [
+          {
+            role: 'system',
+            content: `You are a JSON repair tool.
+Fix the syntax errors in the supplied JSON.
+Preserve all existing content and values.
+Do not invent or remove comic scenes or fields.
+Return ONLY one valid JSON object.
+Do not use Markdown fences or explanations.`,
+          },
+          {
+            role: 'user',
+            content: output,
+          },
+        ],
+        temperature: 0,
+        max_completion_tokens: 16000,
+      }),
     }
+  );
 
+  const repairData: any = await repairResponse.json();
+
+  if (!repairResponse.ok) {
+    throw new Error(
+      `Groq JSON repair failed: ${repairData.error?.message || 'Unknown error'}`
+    );
+  }
+
+  const repairedOutput = repairData.choices?.[0]?.message?.content?.trim();
+
+  if (!repairedOutput) {
+    throw new Error('Groq returned an empty JSON repair response.');
+  }
+
+  output = repairedOutput
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/, '')
+    .trim();
+
+  JSON.parse(output);
+
+  console.log('[AI] JSON repaired successfully.');
+}
+  
+    aiRequestsTotal.inc({ provider: 'groq', status: 'success' });
+
+if (groqData.usage) {
+  aiTokensTotal.inc(
+    { provider: 'groq', type: 'prompt' },
+    groqData.usage.prompt_tokens || 0
+  );
+
+  aiTokensTotal.inc(
+    { provider: 'groq', type: 'completion' },
+    groqData.usage.completion_tokens || 0
+  );
+}
     console.log('[AI] Groq fallback generation successful.');
     return output;
   }
@@ -435,6 +524,77 @@ function mapSceneSpec(rawSpec: any, nameToId: Map<string, string>) {
 }
 
 const app = express();
+const register = new promClient.Registry();
+
+promClient.collectDefaultMetrics({
+  register,
+  prefix: 'comiccreator_',
+});
+
+const httpRequestsTotal = new promClient.Counter({
+  name: 'comiccreator_http_requests_total',
+  help: 'Total number of HTTP requests',
+  labelNames: ['method', 'route', 'status_code'],
+  registers: [register],
+});
+
+const httpRequestDuration = new promClient.Histogram({
+  name: 'comiccreator_http_request_duration_seconds',
+  help: 'HTTP request duration in seconds',
+  labelNames: ['method', 'route', 'status_code'],
+  buckets: [0.1, 0.3, 0.5, 1, 2, 5, 10, 30, 60],
+  registers: [register],
+});
+
+const aiRequestsTotal = new promClient.Counter({
+  name: 'comiccreator_ai_requests_total',
+  help: 'Total number of AI provider requests',
+  labelNames: ['provider', 'status'],
+  registers: [register],
+});
+
+const aiRequestDuration = new promClient.Histogram({
+  name: 'comiccreator_ai_request_duration_seconds',
+  help: 'AI provider response duration in seconds',
+  labelNames: ['provider'],
+  buckets: [1, 2, 5, 10, 20, 30, 60, 120],
+  registers: [register],
+});
+
+const aiTokensTotal = new promClient.Counter({
+  name: 'comiccreator_ai_tokens_total',
+  help: 'Total tokens used by AI providers',
+  labelNames: ['provider', 'type'],
+  registers: [register],
+});
+
+app.use((req, res, next) => {
+  if (req.path === '/metrics') {
+    return next();
+  }
+
+  const startTime = process.hrtime();
+
+  res.on('finish', () => {
+    const duration = process.hrtime(startTime);
+    const durationInSeconds = duration[0] + duration[1] / 1e9;
+
+    const route = req.route?.path
+      ? String(req.route.path)
+      : req.path;
+
+    const labels = {
+      method: req.method,
+      route,
+      status_code: String(res.statusCode),
+    };
+
+    httpRequestsTotal.inc(labels);
+    httpRequestDuration.observe(labels, durationInSeconds);
+  });
+
+  next();
+});
 
 app.use(express.json({ limit: '5mb' }));
 
@@ -462,6 +622,15 @@ app.use((req: Request, res: Response, next) => {
   }
 
   next();
+});
+
+app.get('/metrics', async (req, res) => {
+  try {
+    res.set('Content-Type', register.contentType);
+    res.end(await register.metrics());
+  } catch (error) {
+    res.status(500).end('Error generating metrics');
+  }
 });
 
 // Health endpoint
