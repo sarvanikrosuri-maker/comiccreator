@@ -5,6 +5,7 @@ import fs from 'fs';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI } from '@google/genai';
 import * as promClient from 'prom-client';
+import { jsonrepair } from 'jsonrepair';
 import {
   authRateLimit,
   createUser,
@@ -73,19 +74,24 @@ const geminiStartTime = process.hrtime();
       throw new Error('Gemini failed and GROQ_API_KEY is not configured.');
     }
 
-    const schema = request.response_format?.schema;
+    // Keep the fallback prompt compact. Sending the full nested JSON schema
+    // alongside the comic instructions pushed this request over Groq's 8K TPM limit.
     const systemPrompt = `${request.system_instruction || 'You are a creative comic book assistant.'}
 
 IMPORTANT OUTPUT RULES:
-- Return exactly one complete JSON object.
-- Do not use Markdown fences.
-- Do not add explanations, comments, or text before or after the JSON.
-- Use double quotes for every JSON key and string value.
-- Escape special characters inside strings correctly.
-- Match the requested structure and field names.
-
-Expected JSON structure:
-${JSON.stringify(schema || {})}`;
+- Return exactly one complete JSON object, with no Markdown or surrounding text.
+- Use valid JSON syntax, double-quoted keys and strings, and correctly escaped characters.
+- Follow this compact structure exactly; include all listed fields:
+  Top level: title, subtitle, tagline, logline, accentColor, coverArtPrompt, coverSceneSpec, characters, chapters.
+  Character: name, role, description, personality, visualDNA.
+  visualDNA: skinTone, hairStyle, hairColor, eyeColor, outfitStyle, outfitPrimary, outfitSecondary, accessory, accessoryColor, build.
+  Chapter: number, title, summary, pages.
+  Page: sceneTitle, layout, panels.
+  Panel: title, description, artPrompt, narration, narrationPosition, sfx, sfxColor, bubbles, sceneSpec.
+  Bubble: speakerName, text, style, x, y, tailDirection.
+  sceneSpec: environment, lighting, cameraAngle, skyTop, skyBottom, accentGlow, weather, speedLines, halftoneIntensity, prop, focalDetail, characters.
+  sceneSpec character: characterName, position, pose, expression, facing, scale.
+- Keep every nested object and array complete. Do not omit required fields.`;
 
     const groqStartTime = process.hrtime();
     const groqResponse = await fetch(
@@ -102,11 +108,10 @@ ${JSON.stringify(schema || {})}`;
             { role: 'system', content: systemPrompt },
             { role: 'user', content: request.input },
           ],
-          // Avoid Groq JSON constrained mode; it is returning HTTP 400 for
-          // some of the app's long/complex comic-generation schemas.
-          // The response is validated with JSON.parse below instead.
+          // Ask Groq to enforce valid JSON instead of relying on repair.
+          response_format: { type: 'json_object' },
           temperature: 0.2,
-          max_completion_tokens: 16000,
+          max_completion_tokens: 6000,
         }),
       }
     );
@@ -114,12 +119,11 @@ ${JSON.stringify(schema || {})}`;
     const groqData: any = await groqResponse.json();
     if (!groqResponse.ok) {
       aiRequestDuration.observe(
-  { provider: 'groq' },
-  process.hrtime(groqStartTime)[0] +
-    process.hrtime(groqStartTime)[1] / 1e9
-);
-
-aiRequestsTotal.inc({ provider: 'groq', status: 'error' });
+        { provider: 'groq' },
+        process.hrtime(groqStartTime)[0] +
+          process.hrtime(groqStartTime)[1] / 1e9
+      );
+      aiRequestsTotal.inc({ provider: 'groq', status: 'error' });
       const errorMessage = groqData.error?.message || 'Unknown error';
       console.error('[AI] Groq API request failed:', {
         status: groqResponse.status,
@@ -129,12 +133,16 @@ aiRequestsTotal.inc({ provider: 'groq', status: 'error' });
       throw new Error(`Groq API error (${groqResponse.status}): ${errorMessage}`);
     }
     aiRequestDuration.observe(
-  { provider: 'groq' },
-  process.hrtime(groqStartTime)[0] +
-    process.hrtime(groqStartTime)[1] / 1e9
-);
+      { provider: 'groq' },
+      process.hrtime(groqStartTime)[0] +
+        process.hrtime(groqStartTime)[1] / 1e9
+    );
     const rawOutput = groqData.choices?.[0]?.message?.content?.trim();
     if (!rawOutput) throw new Error('Groq returned an empty response.');
+
+    // Diagnostic details help identify truncated or malformed Groq responses.
+    console.log('[AI] Groq finish reason:', groqData.choices?.[0]?.finish_reason);
+    console.log('[AI] Groq response length:', rawOutput.length);
 
     // Accept plain JSON and JSON wrapped in accidental Markdown fences.
     let output = rawOutput
@@ -152,79 +160,54 @@ aiRequestsTotal.inc({ provider: 'groq', status: 'error' });
     }
 
     try {
-  JSON.parse(output);
-} catch (parseError) {
-  console.warn('[AI] Groq returned malformed JSON. Attempting automatic repair...');
-  console.log('[AI] Waiting 40 seconds for Groq rate limits to recover...');
-await new Promise(resolve => setTimeout(resolve, 40000));
-  const repairResponse = await fetch(
-    'https://api.groq.com/openai/v1/chat/completions',
-    {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${process.env.GROQ_API_KEY}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        model: 'openai/gpt-oss-120b',
-        messages: [
-          {
-            role: 'system',
-            content: `You are a JSON repair tool.
-Fix the syntax errors in the supplied JSON.
-Preserve all existing content and values.
-Do not invent or remove comic scenes or fields.
-Return ONLY one valid JSON object.
-Do not use Markdown fences or explanations.`,
-          },
-          {
-            role: 'user',
-            content: output,
-          },
-        ],
-        temperature: 0,
-        max_completion_tokens: 16000,
-      }),
+      JSON.parse(output);
+    } catch (parseError) {
+      console.warn('[AI] Groq returned malformed JSON. Attempting local repair...');
+
+      try {
+        output = jsonrepair(output);
+        JSON.parse(output);
+        console.log('[AI] JSON repaired successfully using local repair.');
+      } catch (repairError) {
+        console.error('[AI] Local JSON repair failed:', repairError);
+
+        const repairPosition =
+          typeof repairError === 'object' && repairError !== null && 'position' in repairError
+            ? Number((repairError as { position: unknown }).position)
+            : -1;
+
+                if (repairPosition >= 0) {
+          console.log(
+            '[AI] Exact invalid JSON context:',
+            JSON.stringify(
+              output.slice(
+                Math.max(0, repairPosition - 300),
+                repairPosition + 300
+              )
+            )
+          );
+        }
+
+        console.log('[AI] Groq response ending:', output.slice(-500));
+        throw new Error(
+          'Groq returned malformed or incomplete JSON. Please try generating again.'
+        );
+      }
     }
-  );
 
-  const repairData: any = await repairResponse.json();
-
-  if (!repairResponse.ok) {
-    throw new Error(
-      `Groq JSON repair failed: ${repairData.error?.message || 'Unknown error'}`
-    );
-  }
-
-  const repairedOutput = repairData.choices?.[0]?.message?.content?.trim();
-
-  if (!repairedOutput) {
-    throw new Error('Groq returned an empty JSON repair response.');
-  }
-
-  output = repairedOutput
-    .replace(/^```(?:json)?\s*/i, '')
-    .replace(/\s*```$/, '')
-    .trim();
-
-  JSON.parse(output);
-
-  console.log('[AI] JSON repaired successfully.');
-}
-  
     aiRequestsTotal.inc({ provider: 'groq', status: 'success' });
 
-if (groqData.usage) {
-  aiTokensTotal.inc(
-    { provider: 'groq', type: 'prompt' },
-    groqData.usage.prompt_tokens || 0
-  );
+    if (groqData.usage) {
+      aiTokensTotal.inc(
+        { provider: 'groq', type: 'prompt' },
+        groqData.usage.prompt_tokens || 0
+      );
 
-  aiTokensTotal.inc(
-    { provider: 'groq', type: 'completion' },
-    groqData.usage.completion_tokens || 0
-  );
-}
+      aiTokensTotal.inc(
+        { provider: 'groq', type: 'completion' },
+        groqData.usage.completion_tokens || 0
+      );
+    }
     console.log('[AI] Groq fallback generation successful.');
     return output;
   }
