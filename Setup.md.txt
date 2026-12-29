@@ -1,0 +1,209 @@
+# ⚙️ AI Comic Creator – Setup Guide
+
+This guide explains how to install, configure, and run the AI Comic Creator application on your local machine.
+
+## 1. Prerequisites
+
+Before setting up the project, make sure you have installed:
+
+| Software | Purpose |
+|---|---|
+| Node.js | JavaScript runtime |
+| npm | Package management |
+| Git | Version control |
+| Visual Studio Code | Code editor |
+| Web Browser | Accessing the application |
+
+## 2. Clone the Repository
+
+Open your terminal or PowerShell and execute:
+
+```bash
+git clone https://github.com/sarvanikrosuri-maker/comiccreator.git
+```
+
+Navigate to the project directory:
+
+```bash
+cd comiccreator
+```
+
+## 3. Install Dependencies
+
+Install the required project dependencies:
+
+```bash
+npm install
+```
+
+This installs the packages specified in the project's package configuration.
+
+## 4. Environment Configuration
+
+The application requires environment variables for API integration and backend configuration.
+
+Create the necessary environment configuration files.
+
+### Frontend Configuration
+
+Create a `.env` file in the project root containing:
+
+```env
+VITE_API_URL=http://localhost:3000
+```
+
+For the deployed application, the frontend API URL should point to the deployed backend.
+
+### Backend Configuration
+
+Configure the required backend environment variables:
+
+```env
+GEMINI_API_KEY=your_gemini_api_key
+GROQ_API_KEY=your_groq_api_key
+SESSION_SECRET=your_session_secret
+```
+
+**Note:** Replace the placeholder values with your actual credentials. Never upload API keys or secret values to GitHub.
+
+## 5. Run the Application Locally
+
+Start the development server:
+
+```bash
+npm run dev
+```
+
+After successful execution, open the local URL displayed in the terminal.
+
+The application should now be accessible through your browser.
+
+## 6. AI API Configuration
+
+The application integrates multiple AI services:
+
+- **Google Gemini API:** Supports AI-powered content generation.
+- **Groq API:** Provides an additional AI provider and fallback support.
+
+Ensure the required API keys are configured correctly before using AI-powered features.
+
+AI service availability and usage limits depend on the respective providers.
+
+## 7. Deployment Configuration
+
+The application is deployed using separate frontend and backend hosting platforms.
+
+| Component | Platform |
+|---|---|
+| Frontend | Vercel |
+| Backend | Render |
+| Source Code | GitHub |
+
+### Frontend Deployment
+
+The frontend is deployed on Vercel.
+
+Live URL:
+
+https://comiccreator-psi.vercel.app
+
+### Backend Deployment
+
+The backend is deployed on Render.
+
+Backend URL:
+
+https://comiccreator-ff8j.onrender.com
+
+The frontend communicates with the deployed backend through the configured API URL.
+
+## 8. Monitoring Setup
+
+The project uses Prometheus and Grafana to monitor backend performance.
+
+### Prometheus
+
+Prometheus collects application metrics from the backend.
+
+Metrics endpoint:
+
+https://comiccreator-ff8j.onrender.com/metrics
+
+To start Prometheus locally:
+
+```powershell
+cd C:\Prometheus
+.\prometheus.exe --config.file=prometheus.yml
+```
+
+Open:
+
+http://localhost:9090
+
+### Grafana
+
+Grafana visualises the metrics collected by Prometheus.
+
+To start Grafana locally:
+
+```powershell
+cd C:\Grafana\bin
+.\grafana.exe server --homepath "C:\Grafana" --config "C:\Grafana\conf\custom.ini"
+```
+
+Open:
+
+http://localhost:3001
+
+Navigate to the saved **Comic Creator Monitoring Dashboard** to view application statistics.
+
+### Monitored Statistics
+
+- Backend availability
+- Total HTTP requests
+- HTTP requests per second
+- Total AI requests
+- AI requests per second
+- Average AI response time
+- Backend CPU usage
+- Backend memory usage
+- Total AI tokens
+
+## 9. Troubleshooting
+
+| Problem | Possible Solution |
+|---|---|
+| npm install fails | Check Node.js and npm installation |
+| Application does not start | Check terminal errors and dependencies |
+| AI generation fails | Verify API keys and provider availability |
+| Backend connection fails | Check the configured API URL |
+| Deployment fails | Check build logs and environment variables |
+| Grafana shows No Data | Check whether Prometheus is running and the backend target is UP |
+
+## 10. Important Notes
+
+- Keep API keys and secret credentials private.
+- Ensure the frontend API URL points to the correct backend.
+- Keep Prometheus and Grafana running while monitoring locally.
+- Check the backend logs when troubleshooting API failures.
+- Pull the latest repository changes before starting development.
+
+---
+
+## Project Links
+
+**GitHub Repository:**  
+https://github.com/sarvanikrosuri-maker/comiccreator
+
+**Live Application:**  
+https://comiccreator-psi.vercel.app
+
+**Backend:**  
+https://comiccreator-ff8j.onrender.com
+
+**Metrics Endpoint:**  
+https://comiccreator-ff8j.onrender.com/metrics
+
+---
+
+**AI Comic Creator – Bringing Creative Stories to Life with Artificial Intelligence!**
